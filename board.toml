@@ -24,12 +24,13 @@ fetch = ["KernelCache", "DeviceTree", "StaticTrustCache", "Cryptex1,SystemTrustC
 "044-76040-038.dmg" = "3f99b859c9728379110b66657c7b15285bcb1925ad8b5726542e2cdcf8b1028d"
 "044-76034-038.dmg" = "b4908cde41d23e6bc05e6af51a2c9eeb00cf0f863a6a18b1600c96a3fd70414f"
 
-# Android's userdata (sda34 on the UFS LUN 0, 106.6 GiB), from the tablet's GPT, which agrees with sysfs. "unixnu build
-# userdata" writes the image for it; flashing it erases Android's data. The windows are those of UniXNU-sheng: the same
-# target image.
+# This tablet's userdata (sda34 on UFS LUN 0, 8+256 SKU, 225.76 GiB; GPT read on 2026-12-26): LBA 0x293000..0x3b037fa,
+# 4096-byte sectors. After the dual-system split (scripts/dual_sys/partition.py) point these at the new unixnu partition
+# (unixnu_start..unixnu_end from plan.json). "unixnu build userdata" writes the image for this range; flashing it to
+# Android's userdata erases Android's data. The windows are those of UniXNU-sheng: the same target image.
 [userdata]
 first_lba = 0x293000
-last_lba = 0x1d387fa
+last_lba = 0x3b037fa
 lba_bytes = 4096
 windows = [
   { name = "OS", component = "OS" },
@@ -155,11 +156,11 @@ volume = "PIPAESP"
 size_mib = 192
 loader = "firmware"
 title = "pipa first boot: source 4K XNU to the panic screen"
-# This tablet was upgraded to 16 GB. Android's /memory has the banks 0x80000000+0x37700000, 0xc0000000+0x1c0000000 and
-# 0x800000000+0x200000000: the added 8 GiB is a bank of its own at 32 GiB. XNU takes dram-base and dram-size as one
-# range (is_dram_addr, which only picks the attribute of device mappings), so it spans from the base to the end of the
-# last bank; every register block lies below 0x80000000.
-dram_size = "0x980000000"
+# 8 GB SKU. The device tree /memory has the banks 0x80000000+0x3bb00000 and 0xc0000000+0x1c0000000 (7.93 GiB; no bank
+# at 32 GiB). XNU takes dram-base and dram-size as one range (is_dram_addr, which only picks the attribute of device
+# mappings), so it spans from the base to the end of the last bank (0xc0000000+0x1c0000000 = 0x280000000); every
+# register block lies below 0x80000000.
+dram_size = "0x200000000"
 skip_setup_tool = "scripts/seed-data-skip-setup.py"
 # No input device yet: without these SpringBoard preferences iPadOS turns the display off about 30 s after it starts and
 # puts the system to sleep, which ArmCpu does not support (UniXNU-tb128fu, UniXNU-qemu).
@@ -270,13 +271,10 @@ kernel_args = [
 [payload.adt]
 tool = "scripts/make-pipa-adt.py"
 chip_id = "207"
-# XNU takes one contiguous range: DarwinBoot takes the first free run of the firmware's map that holds it. Android finds
-# 0xffc20000..0x27fffffff (6 GiB) free in the second bank, and the third bank (0x800000000, 8 GiB) has the firmware's own images
-# at its top (0x9ff...). 4 GiB (the iPad7,1's) landed at 0x10007c000 in the second bank. 7.75 GiB went to the third bank and the
-# kernel stopped after the blue entry bar (2026-10-24). That stop was osfmk/arm64/start.s running out of bootstrap tables, not
-# the 32 GiB base: the native 4 KiB pool held 14 L2 pages, 5.75 GiB uses 12, and a 7.75 GiB window needs 18 (it would have
-# stopped at a 4 GiB base too). patches/xnu/zzzz-bootstrap-table-pool.patch raises the pool to 34 pages, so 7.75 GiB is the
-# next thing to try here; all 16 GB still needs several ranges in XNU's pmap and VM start-up (HANDOFF-pipa-memory.md).
+# XNU takes one contiguous range: DarwinBoot takes the first free run of the firmware's map that holds it. On this 8 GB
+# tablet Android finds 0xffc20000..0x27fffffff (6 GiB, the same second bank) free: the first reserved range inside it is
+# 0x275d80000..0x27ed3afff, so 0xffc20000..0x275d80000 is 5.85 GiB and the 5.75 GiB window (0xffc20000..0x26fc20000)
+# fits as on the 16 GB tablet. There is no third bank, so landing in the second bank is the only option.
 owned_memory_size = "0x170000000"
 root_match_volume_uuid = "04769D26-2CA0-4825-B443-E2E5F88300F2"   # the OS volume of the same IPSW
 # All eight cores, boot CPU first: 0..0x300 Kryo 585 Silver (Cortex-A55), 0x400..0x600 Gold and 0x700 Gold Prime (Cortex-A77),
