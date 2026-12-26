@@ -46,7 +46,7 @@ env:
 
 jobs:
   build:
-    runs-on: macos-26
+    runs-on: macos-15-intel
     timeout-minutes: 360
     steps:
       - name: Check out this device repository
@@ -82,13 +82,19 @@ jobs:
         with:
           python-version: "3.13"
 
-      - name: Select Xcode 26
+      - name: Select Xcode
         run: |
+          echo "installed:"; ls -d /Applications/Xcode*.app 2>/dev/null || true
           XCODE_DEV=""
           for p in /Applications/Xcode_26.6.app /Applications/Xcode_26.*.app /Applications/Xcode.app; do
             if [ -d "$p/Contents/Developer" ]; then XCODE_DEV="$p/Contents/Developer"; break; fi
           done
-          [ -n "$XCODE_DEV" ] || { echo "no Xcode under /Applications"; ls -d /Applications/Xcode* 2>/dev/null || true; exit 1; }
+          if [ -z "$XCODE_DEV" ]; then
+            latest=$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -n 1 || true)
+            [ -n "$latest" ] && XCODE_DEV="$latest/Contents/Developer"
+          fi
+          [ -n "$XCODE_DEV" ] || { echo "no Xcode under /Applications"; exit 1; }
+          echo "selected: $XCODE_DEV"
           echo "DEVELOPER_DIR=$XCODE_DEV" >> "$GITHUB_ENV"
           DEVELOPER_DIR="$XCODE_DEV" xcodebuild -version
           DEVELOPER_DIR="$XCODE_DEV" xcrun --sdk iphoneos --show-sdk-version
