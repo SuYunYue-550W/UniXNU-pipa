@@ -24,13 +24,14 @@ fetch = ["KernelCache", "DeviceTree", "StaticTrustCache", "Cryptex1,SystemTrustC
 "044-76040-038.dmg" = "3f99b859c9728379110b66657c7b15285bcb1925ad8b5726542e2cdcf8b1028d"
 "044-76034-038.dmg" = "b4908cde41d23e6bc05e6af51a2c9eeb00cf0f863a6a18b1600c96a3fd70414f"
 
-# This tablet's userdata (sda34 on UFS LUN 0, 8+256 SKU, 225.76 GiB; GPT read on 2026-12-26): LBA 0x293000..0x3b037fa,
-# 4096-byte sectors. After the dual-system split (scripts/dual_sys/partition.py) point these at the new unixnu partition
-# (unixnu_start..unixnu_end from plan.json). "unixnu build userdata" writes the image for this range; flashing it to
-# Android's userdata erases Android's data. The windows are those of UniXNU-sheng: the same target image.
+# The dedicated unixnu partition of this 8+256 tablet (sda35 on UFS LUN 0, 64 GiB, created 2026-12-26 by shrinking
+# F2FS userdata from LBA 0x293000..0x3b037fa to 0x293000..0x2b036ff and adding unixnu at 0x2b03700..0x3b036ff;
+# Android's userdata stays at LBA 0x293000..0x2b036ff, 161.76 GiB). 4096-byte sectors. "unixnu build userdata" writes
+# the root image for this range; flash it to unixnu, never to Android's userdata. The windows are those of
+# UniXNU-sheng: the same target image.
 [userdata]
-first_lba = 0x293000
-last_lba = 0x3b037fa
+first_lba = 0x2b03700
+last_lba = 0x3b036ff
 lba_bytes = 4096
 windows = [
   { name = "OS", component = "OS" },
