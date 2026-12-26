@@ -1,0 +1,217 @@
+name: pipa-cloud-build
+
+# Builds the Xiaomi Pad 6 (pipa) images on a GitHub-hosted macOS runner:
+#   uniXNU + uefi-pipa -> firmware, kernel (PipaUfs patched for the unixnu partition),
+#   payload (Data seed + trust cache), boot image, and the ext4/APFS userdata root image
+#   sized to this tablet's 64 GiB unixnu partition (board.toml [userdata]).
+# Fork of xVanTuring/UniXNU-pipa (SuYunYue-550W) with:
+#   - board.toml 8+256: dram_size 0x200000000, [userdata] = unixnu LBA 0x2b03700..0x3b036ff
+#   - dualboot/pipa-dualboot-unixnu.patch applied to drivers/PipaUfs (root lookup "unixnu")
+
+on:
+  workflow_dispatch:
+    inputs:
+      unique_chip_id:
+        description: "16-hex-digit platform seed (kept for this tablet)"
+        required: true
+        default: "434915cd3944b744"
+      unixnu_ref:
+        description: "UniXNU/UniXNU ref"
+        required: true
+        default: "main"
+      do_firmware:
+        description: "Build UEFI firmware (uefi-pipa)"
+        type: boolean
+        default: true
+      do_tb128fu:
+        description: "Build UniXNU-tb128fu kernel for the owner-trust / storage-abi inputs"
+        type: boolean
+        default: true
+      do_userdata:
+        description: "Build the root image for the unixnu partition"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pipa-cloud-build-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  HOMEBREW_NO_AUTO_UPDATE: 1
+  HOMEBREW_NO_INSTALL_CLEANUP: 1
+  HOMEBREW_NO_ENV_HINTS: 1
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 360
+    steps:
+      - name: Check out this device repository
+        uses: actions/checkout@v4
+        with:
+          path: UniXNU-pipa
+          submodules: recursive
+
+      - name: Check out UniXNU
+        uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU
+          ref: ${{ inputs.unixnu_ref }}
+          path: UniXNU
+          submodules: recursive
+
+      - name: Check out uefi-pipa
+        uses: actions/checkout@v4
+        with:
+          repository: xVanTuring/uefi-pipa
+          ref: pipa
+          path: uefi-pipa
+          submodules: recursive
+
+      - name: Check out UniXNU-tb128fu
+        uses: actions/checkout@v4
+        with:
+          repository: xVanTuring/UniXNU-tb128fu
+          path: UniXNU-tb128fu
+          submodules: recursive
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Select Xcode 26
+        run: |
+          XCODE_DEV=""
+          for p in /Applications/Xcode_26.6.app /Applications/Xcode_26.*.app /Applications/Xcode.app; do
+            if [ -d "$p/Contents/Developer" ]; then XCODE_DEV="$p/Contents/Developer"; break; fi
+          done
+          [ -n "$XCODE_DEV" ] || { echo "no Xcode under /Applications"; ls -d /Applications/Xcode* 2>/dev/null || true; exit 1; }
+          echo "DEVELOPER_DIR=$XCODE_DEV" >> "$GITHUB_ENV"
+          DEVELOPER_DIR="$XCODE_DEV" xcodebuild -version
+          DEVELOPER_DIR="$XCODE_DEV" xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Install host tools
+        run: |
+          brew install llvm lld mtools dtc cmake ninja pkgconf bison zstd openssl@3 unifdef blacktop/tap/ipsw
+          LLVM_PREFIX=$(brew --prefix llvm)
+          LLD_PREFIX=$(brew --prefix lld)
+          BISON_PREFIX=$(brew --prefix bison)
+          echo "$BISON_PREFIX/bin" >> "$GITHUB_PATH"
+          TOOLCHAIN_DIR="$GITHUB_WORKSPACE/uefi-toolchain"
+          mkdir -p "$TOOLCHAIN_DIR"
+          for name in clang llvm-lib llvm-rc llvm-nm llvm-objcopy; do
+            ln -sf "$LLVM_PREFIX/bin/$name" "$TOOLCHAIN_DIR/$name"
+          done
+          ln -sf "$LLD_PREFIX/bin/lld-link" "$TOOLCHAIN_DIR/lld-link"
+          echo "CLANG_BIN=$TOOLCHAIN_DIR/" >> "$GITHUB_ENV"
+          df -h "$GITHUB_WORKSPACE"
+
+      - name: Apply PipaUfs unixnu patch
+        run: |
+          git -C UniXNU-pipa/drivers/PipaUfs apply "$GITHUB_WORKSPACE/UniXNU-pipa/dualboot/pipa-dualboot-unixnu.patch"
+          grep -n 'wanted\[\]' UniXNU-pipa/drivers/PipaUfs/RootLayout.h
+          grep -n 'first_lba\|last_lba\|dram_size' UniXNU-pipa/board.toml | head
+
+      - name: Build tb128fu inputs (owner trust / storage-abi)
+        if: inputs.do_tb128fu
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/UniXNU"
+          rm -f out/state.json
+          ./unixnu fetch -D ../UniXNU-tb128fu
+          ./unixnu defconfig tb128fu_defconfig -D ../UniXNU-tb128fu
+          ./unixnu ipsw fetch -D ../UniXNU-tb128fu
+          ./unixnu build kernel -D ../UniXNU-tb128fu
+          echo "=== tb128fu outputs ==="
+          ls -l out/tb128fu/tree/build/storage-abi/interface-audit.json \
+                out/tb128fu/tree/build/verified-root-os/trusted-key.bin \
+                out/tb128fu/tree/build/verified-root-os/manifest.bin \
+                out/tb128fu/tree/build/verified-root-systemos/manifest.bin || { echo "missing tb128fu outputs"; find out/tb128fu/tree/build -maxdepth 3 -type f | head -50; exit 1; }
+
+      - name: Prepare pipa tree and firmware
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          UNIXNU_UEFI: ${{ github.workspace }}/uefi-pipa
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/UniXNU"
+          ./unixnu fetch -D ../UniXNU-pipa
+          ./unixnu defconfig pipa_defconfig -D ../UniXNU-pipa
+          ./unixnu ipsw fetch -D ../UniXNU-pipa
+          echo "UNIXNU_IPSW=$GITHUB_WORKSPACE/UniXNU/out/ipsw/iPad_Pro_HFR_17.7.11_21H461_Restore.ipsw" >> "$GITHUB_ENV"
+          ls -l out/ipsw/ | head
+          mkdir -p out/pipa/tree/build/storage-abi out/pipa/tree/build/verified-root-os out/pipa/tree/build/xnu/ios-obj/EXPORT_HDRS/libsa
+          cp out/tb128fu/tree/build/storage-abi/interface-audit.json out/pipa/tree/build/storage-abi/
+          cp out/tb128fu/tree/build/verified-root-os/trusted-key.bin out/pipa/tree/build/verified-root-os/
+          if [ "${{ inputs.do_firmware }}" = "true" ]; then
+            ./unixnu build package -D ../UniXNU-pipa
+            ./unixnu build firmware -D ../UniXNU-pipa
+          fi
+
+      - name: Build pipa kernel, payload and boot image
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          UNIXNU_UEFI: ${{ github.workspace }}/uefi-pipa
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/UniXNU"
+          ./unixnu build kernel -D ../UniXNU-pipa
+          ./unixnu build kernel -D ../UniXNU-pipa
+          python3 scripts/prepare-owner-data-fixture.py --output build/owner-data-fixture
+          python3 - <<'PY'
+          import sys
+          sys.path.insert(0, 'drivers/DarwinBoot/Test')
+          import packed_ramdisk
+          packed_ramdisk.pack('build/owner-data-fixture/owner-data-32.cdr', 'build/owner-data-fixture/owner-data-32.dbr')
+          PY
+          python3 scripts/seed-data-grow.py --gib 8 build/owner-data-fixture/owner-data-32.dbr build/owner-data-fixture/owner-data-8g.dbr
+          python3 scripts/build-original-system-trust.py
+          ./unixnu build payload -D ../UniXNU-pipa --unique-chip-id "${{ inputs.unique_chip_id }}" \
+            --data-ramdisk build/owner-data-fixture/owner-data-8g.dbr --skip-setup \
+            --trust-cache build/original-static-system-trust/original-static-system.bundle
+          ./unixnu bootimg -D ../UniXNU-pipa --dtb "$UNIXNU_UEFI/Resources/DTBs/pipa.dtb" -o out/pipa/boot/boot-pipa.img
+          echo "=== boot images ==="
+          ls -l out/pipa/boot/
+
+      - name: Build unixnu root image
+        if: inputs.do_userdata
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          UNIXNU_UEFI: ${{ github.workspace }}/uefi-pipa
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/UniXNU"
+          ./unixnu build userdata -D ../UniXNU-pipa \
+            --root-policy OS="$GITHUB_WORKSPACE/UniXNU/out/tb128fu/tree/build/verified-root-os/manifest.bin" \
+            --root-policy SystemOS="$GITHUB_WORKSPACE/UniXNU/out/tb128fu/tree/build/verified-root-systemos/manifest.bin"
+          echo "=== userdata images ==="
+          ls -lh out/pipa/userdata/
+
+      - name: Upload images
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pipa-images-${{ github.run_attempt }}
+          retention-days: 1
+          if-no-files-found: warn
+          path: |
+            UniXNU/out/pipa/boot/*.img
+            UniXNU/out/pipa/userdata/*.img
+            UniXNU/out/pipa/payload/*.img
+            UniXNU/out/pipa/kernel/*.macho
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pipa-logs-${{ github.run_attempt }}
+          retention-days: 7
+          if-no-files-found: warn
+          path: |
+            UniXNU/out/pipa/logs/*.log
+            UniXNU/out/tb128fu/logs/*.log
